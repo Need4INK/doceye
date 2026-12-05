@@ -1,0 +1,30 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - name: Fetch OCR model
+        run: |
+          mkdir -p .cache/tessdata
+          curl -sSL -o .cache/tessdata/eng.traineddata https://raw.githubusercontent.com/tesseract-ocr/tessdata_fast/main/eng.traineddata
+      - run: npm run gen:pages
+      - run: npm run gen:synth -- p01-clean__ideal p01-clean__shadow p03-faded__ideal p03-faded__shadow p05-color__ideal p05-color__dim p01-clean__dim p03-faded__dim p05-color__shadow
+      - run: npm run bench:quick
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bench-report
+          path: bench-out/
