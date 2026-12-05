@@ -168,18 +168,20 @@ function upsample(cv: CV, ch: Float32Array, grid: Grid, W: number, H: number): F
   const { gw, gh, B } = grid;
   // Pad by one cell (edge replicate) so interpolation reaches the page border smoothly.
   const small = new cv.Mat(gh + 2, gw + 2, cv.CV_32FC1);
+  const sd = small.data32F;
   for (let y = -1; y <= gh; y++) for (let x = -1; x <= gw; x++) {
     const sx = Math.min(gw - 1, Math.max(0, x)), sy = Math.min(gh - 1, Math.max(0, y));
-    small.data32F[(y + 1) * (gw + 2) + (x + 1)] = ch[sy * gw + sx];
+    sd[(y + 1) * (gw + 2) + (x + 1)] = ch[sy * gw + sx];
   }
   const big = new cv.Mat();
   cv.resize(small, big, new cv.Size((gw + 2) * B, (gh + 2) * B), 0, 0, cv.INTER_CUBIC);
   small.delete();
   const out = new Float32Array(W * H);
   const bw = (gw + 2) * B;
+  const bd = big.data32F; // no WASM allocations below, so the view stays valid
   for (let y = 0; y < H; y++) {
     const row = (y + B) * bw + B;
-    for (let x = 0; x < W; x++) out[y * W + x] = big.data32F[row + x];
+    out.set(bd.subarray(row, row + W), y * W);
   }
   big.delete();
   return out;

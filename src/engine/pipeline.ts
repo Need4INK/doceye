@@ -2,16 +2,18 @@ import type { CV } from './cv';
 import { detectPage } from './detect';
 import { choosePageSize, recoverAspect } from './geometry';
 import { flatten, type FloatRGB } from './illumination';
-import { DEFAULT_TONE, denoiseChroma, hasColor, sharpen, toneBW, toneColor, toneGray, type ToneOptions } from './tone';
+import { DEFAULT_TONE, denoiseChroma, denoiseLuma, estimateNoise, hasColor, sharpen, toneBW, toneColor, toneGray, type ToneOptions } from './tone';
 import type { ProcessResult, Quad, Recipe, RGBAImage } from './types';
 
-export const ENGINE_VERSION = '0.1.0';
+export const ENGINE_VERSION = '0.2.0';
 
 export interface EngineOptions {
   flatten: boolean;
   fineFlatten: boolean;
   tone: ToneOptions;
   chromaDenoiseSigma: number;
+  /** Adapt denoising, sharpening and white point to the measured noise. */
+  adaptiveNoise: boolean;
 }
 
 export const DEFAULT_OPTIONS: EngineOptions = {
@@ -19,6 +21,7 @@ export const DEFAULT_OPTIONS: EngineOptions = {
   fineFlatten: true,
   tone: DEFAULT_TONE,
   chromaDenoiseSigma: 1.5,
+  adaptiveNoise: true,
 };
 
 function rectify(cv: CV, img: RGBAImage, q: Quad, width: number, height: number): FloatRGB {
@@ -81,12 +84,24 @@ export function processPage(cv: CV, img: RGBAImage, recipe: Recipe, opts: Engine
   if (opts.flatten) f = flatten(cv, f, opts.fineFlatten);
   lap('flatten');
   const mode = recipe.mode === 'auto' ? (hasColor(f) ? 'color' : 'gray') : recipe.mode;
+  let tone = opts.tone;
+  let noise = 0;
+  if (opts.adaptiveNoise) {
+    noise = estimateNoise(cv, f);
+    if (noise > 0.012) f = denoiseLuma(cv, f, noise);
+    // Noisy captures: sharpen less and whiten paper more aggressively.
+    tone = {
+      ...tone,
+      sharpenAmount: tone.sharpenAmount * Math.max(0, Math.min(1, 1 - (noise - 0.01) / 0.04)),
+      whitePoint: Math.min(tone.whitePoint, 1 - 2.5 * noise),
+    };
+  }
   // Sharpening radius scales with resolution relative to 300 DPI.
-  const sigma = opts.tone.sharpenSigma * (page.dpi / 300);
-  if (mode !== 'bw') f = sharpen(cv, f, opts.tone.sharpenAmount, sigma);
+  const sigma = tone.sharpenSigma * (page.dpi / 300);
+  if (mode !== 'bw') f = sharpen(cv, f, tone.sharpenAmount, sigma);
   if (mode === 'color' && opts.chromaDenoiseSigma > 0) f = denoiseChroma(cv, f, opts.chromaDenoiseSigma);
   lap('enhance');
-  let out = mode === 'color' ? toneColor(f, opts.tone) : mode === 'gray' ? toneGray(f, opts.tone) : toneBW(f);
+  let out = mode === 'color' ? toneColor(f, tone) : mode === 'gray' ? toneGray(f, tone) : toneBW(f);
   out = rotate(out, recipe.rotation);
   lap('tone');
   return {
@@ -94,6 +109,6 @@ export function processPage(cv: CV, img: RGBAImage, recipe: Recipe, opts: Engine
     mode,
     quad,
     page,
-    info: { detected, detectionScore, focalEstimate: focal, aspect, timingsMs: t },
+    info: { detected, detectionScore, focalEstimate: focal, aspect, noise, timingsMs: t },
   };
 }

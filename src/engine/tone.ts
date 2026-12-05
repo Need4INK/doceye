@@ -172,3 +172,44 @@ export function hasColor(img: FloatRGB): boolean {
   }
   return colored / total > 0.0015;
 }
+
+/**
+ * Estimates sensor noise (std, as a share of white) on paper pixels of the
+ * flattened page: robust MAD of a 3x3 high-pass, so text edges barely count.
+ */
+export function estimateNoise(cv: CV, img: FloatRGB): number {
+  const { width: W, height: H } = img;
+  const Y = luminance(img);
+  const m = cv.matFromArray(H, W, cv.CV_32FC1, Y);
+  const b = new cv.Mat();
+  cv.blur(m, b, new cv.Size(3, 3));
+  const bd = new Float32Array(b.data32F);
+  m.delete(); b.delete();
+  const res: number[] = [];
+  for (let i = 0; i < W * H; i += 7) {
+    if (Y[i] > 200) res.push(Math.abs(Y[i] - bd[i]));
+  }
+  if (res.length < 1000) return 0;
+  res.sort((a, c) => a - c);
+  const mad = res[Math.floor(res.length / 2)];
+  // MAD -> std for Gaussian noise; the 3x3 box keeps 8/9 of the noise variance.
+  return (1.4826 * mad) / Math.sqrt(8 / 9) / 255;
+}
+
+/** Edge-preserving luminance denoise (bilateral), applied equally to all channels. */
+export function denoiseLuma(cv: CV, img: FloatRGB, noise: number): FloatRGB {
+  const { width: W, height: H } = img;
+  const Y = luminance(img);
+  const m = cv.matFromArray(H, W, cv.CV_32FC1, Y);
+  const o = new cv.Mat();
+  cv.bilateralFilter(m, o, 7, 2.5 * noise * 255, 2.0, cv.BORDER_REPLICATE);
+  const f = new Float32Array(o.data32F);
+  m.delete(); o.delete();
+  const n = W * H;
+  const r = new Float32Array(n), g = new Float32Array(n), b = new Float32Array(n);
+  for (let i = 0; i < n; i++) {
+    const d = f[i] - Y[i];
+    r[i] = img.r[i] + d; g[i] = img.g[i] + d; b[i] = img.b[i] + d;
+  }
+  return { width: W, height: H, r, g, b };
+}

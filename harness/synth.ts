@@ -96,7 +96,8 @@ export function makeCapture(cv: CV, page: RGBAImage, wMm: number, hMm: number, c
   const warped = new cv.Mat();
   cv.warpPerspective(src, warped, M, new cv.Size(W, H), cv.INTER_LINEAR, cv.BORDER_CONSTANT, new cv.Scalar(0, 0, 0, 0));
   [src, from, to, M].forEach((m) => m.delete());
-  const pw = warped.data as Uint8Array;
+  // Copy out of the WASM heap: later allocations can grow it and detach views.
+  const pw = new Uint8Array(warped.data);
 
   const tex = smoothField(cv, r, W, H, 40);
   const tex2 = smoothField(cv, r, W, H, 300);

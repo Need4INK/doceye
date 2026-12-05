@@ -49,6 +49,8 @@ export interface ProcessResult {
     detectionScore: number;
     focalEstimate?: number;
     aspect: number;
+    /** Estimated noise std as a share of white (0..1). */
+    noise?: number;
     timingsMs: Record<string, number>;
   };
 }

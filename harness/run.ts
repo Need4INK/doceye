@@ -12,7 +12,7 @@ import { loadCV } from '../src/engine/cv';
 import { DEFAULT_OPTIONS, ENGINE_VERSION, processPage, type EngineOptions } from '../src/engine/pipeline';
 import type { Quad, Recipe, RGBAImage } from '../src/engine/types';
 import { encode, readImage, resizeTo, writeImage } from './io';
-import { cer, compare, cornerError, register, type PageMetrics } from './metrics';
+import { wordError, compare, cornerError, register, type PageMetrics } from './metrics';
 
 const args = process.argv.slice(2);
 const arg = (name: string) => { const i = args.indexOf(name); return i >= 0 ? args[i + 1] : undefined; };
@@ -23,7 +23,7 @@ const REF = 'dataset/reference';
 const SYN = 'dataset/synth';
 
 type Variant = { name: string; desc: string; run: (cv: any, img: RGBAImage, truth: Quad) => ReturnType<typeof processPage> };
-const identity: EngineOptions = { flatten: false, fineFlatten: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0 };
+const identity: EngineOptions = { flatten: false, fineFlatten: false, adaptiveNoise: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0 };
 const recipe = (quad?: Quad): Recipe => ({ engineVersion: ENGINE_VERSION, mode: 'auto', rotation: 0, quad });
 
 const VARIANTS: Variant[] = [
@@ -42,13 +42,14 @@ const VARIANTS: Variant[] = [
   },
   { name: 'engine', desc: `DocEye engine ${ENGINE_VERSION}, automatic`, run: (cv, img) => processPage(cv, img, recipe(), DEFAULT_OPTIONS) },
   { name: 'engine-coarse', desc: 'Engine without the fine flattening pass', run: (cv, img) => processPage(cv, img, recipe(), { ...DEFAULT_OPTIONS, fineFlatten: false }) },
+  { name: 'engine-nonoise', desc: 'Engine without noise-adaptive denoise/sharpen', run: (cv, img) => processPage(cv, img, recipe(), { ...DEFAULT_OPTIONS, adaptiveNoise: false }) },
   { name: 'engine-bw', desc: 'Engine, B&W mode', run: (cv, img) => processPage(cv, img, { ...recipe(), mode: 'bw' }, DEFAULT_OPTIONS) },
   { name: 'engine-oracle', desc: 'Engine with true corners (processing quality only)', run: (cv, img, truth) => processPage(cv, img, recipe(truth), DEFAULT_OPTIONS) },
 ];
 
 interface Row extends Partial<PageMetrics> {
   capture: string; page: string; condition: string; variant: string;
-  cer?: number; cornerErr: number; aspectErr: number; detected: boolean; mode: string; ms: number; jpegKB: number;
+  ocrErr?: number; cornerErr: number; aspectErr: number; detected: boolean; mode: string; ms: number; jpegKB: number;
 }
 
 const cv = await loadCV();
@@ -111,7 +112,7 @@ for (const cap of captures) {
     const img = await readImage(`${REF}/${meta.page}.png`);
     const text = await readFile(`${REF}/${meta.page}.txt`, 'utf8');
     const m = JSON.parse(await readFile(`${REF}/${meta.page}.json`, 'utf8'));
-    refs.set(meta.page, { img, text, meta: m, ocrCer: NO_OCR ? undefined : ocr(img).then((t) => cer(text, t)) });
+    refs.set(meta.page, { img, text, meta: m, ocrCer: NO_OCR ? undefined : ocr(img).then((t) => wordError(text, t)) });
   }
   const ref = refs.get(meta.page)!;
   const img = await readImage(isReal ? `${REAL}/${cap.slice(5)}` : `${SYN}/${cap}.jpg`);
@@ -135,7 +136,7 @@ for (const cap of captures) {
     await writeImage(`${OUT}/img/${fileKey(cap)}__${v.name}.jpg`, resizeTo(aligned, Math.round(ref.img.width / 2), Math.round(ref.img.height / 2)), 'jpeg', 85);
     // 100% crop from the upper text area for detail inspection.
     await writeImage(`${OUT}/img/${fileKey(cap)}__${v.name}__crop.png`, crop(aligned, 0.08, 0.1, 700, 450));
-    if (!NO_OCR) pending.push(ocr(aligned).then((t) => { row.cer = cer(ref.text, t); }));
+    if (!NO_OCR) pending.push(ocr(aligned).then((t) => { row.ocrErr = wordError(ref.text, t); }));
     console.log(`${cap} ${v.name}: ${ms} ms, corner ${row.cornerErr.toFixed(2)}%, ssim ${row.ssim!.toFixed(3)}, paperStd ${row.paperStd!.toFixed(1)}`);
   }
   await writeImage(`${OUT}/img/${fileKey(cap)}__input.jpg`, resizeTo(img, 756, Math.round((756 * img.height) / img.width)), 'jpeg', 80);
@@ -163,7 +164,7 @@ function crop(img: RGBAImage, fx: number, fy: number, w: number, h: number): RGB
 // ---- Aggregation ----
 async function finish(rows: Row[], refCer: Record<string, number>) {
 const captures = [...new Set(rows.map((r) => r.capture))];
-const KEYS = ['cer', 'ssim', 'inkRecall', 'faintRecall', 'falseInk', 'paperStd', 'paperMean', 'deltaE', 'cornerErr', 'aspectErr', 'ms', 'jpegKB'] as const;
+const KEYS = ['ocrErr', 'ssim', 'inkRecall', 'faintRecall', 'falseInk', 'paperStd', 'paperMean', 'deltaE', 'cornerErr', 'aspectErr', 'ms', 'jpegKB'] as const;
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
 function agg(filter: (r: Row) => boolean) {
   const out: Record<string, Record<string, number>> = {};
@@ -183,14 +184,14 @@ await writeFile(`${OUT}/results.json`, JSON.stringify({ engine: ENGINE_VERSION, 
 
 const fmt = (k: string, v: number) => {
   if (!Number.isFinite(v)) return '–';
-  if (k === 'cer' || k === 'inkRecall' || k === 'faintRecall' || k === 'falseInk') return (100 * v).toFixed(k === 'falseInk' ? 2 : 1) + '%';
+  if (k === 'ocrErr' || k === 'inkRecall' || k === 'faintRecall' || k === 'falseInk') return (100 * v).toFixed(k === 'falseInk' ? 2 : 1) + '%';
   if (k === 'ssim') return v.toFixed(3);
   if (k === 'cornerErr' || k === 'aspectErr') return v.toFixed(2) + '%';
   if (k === 'ms' || k === 'jpegKB') return String(Math.round(v));
   return v.toFixed(1);
 };
 const HEAD: Record<string, string> = {
-  cer: 'OCR CER ↓', ssim: 'SSIM ↑', inkRecall: 'Ink kept ↑', faintRecall: 'Faint ink kept ↑', falseInk: 'False ink ↓',
+  ocrErr: 'OCR word err ↓', ssim: 'SSIM ↑', inkRecall: 'Ink kept ↑', faintRecall: 'Faint ink kept ↑', falseInk: 'False ink ↓',
   paperStd: 'Paper std ↓', paperMean: 'Paper mean', deltaE: 'ΔE ↓', cornerErr: 'Corner err ↓', aspectErr: 'Aspect err ↓', ms: 'Time ms', jpegKB: 'JPEG KB',
 };
 function table(a: Record<string, Record<string, number>>, keys: readonly string[] = KEYS) {
@@ -199,9 +200,9 @@ function table(a: Record<string, Record<string, number>>, keys: readonly string[
   return s;
 }
 let md = `# DocEye benchmark\n\nEngine ${ENGINE_VERSION}, ${rows.length / variants.length} captures${QUICK ? ' (quick subset)' : ''}, ${new Date().toISOString().slice(0, 10)}.\n\n`;
-md += `OCR CER of the clean reference pages (the ceiling): ${Object.entries(refCer).map(([k, v]) => `${k} ${(100 * v).toFixed(1)}%`).join(', ') || 'not run'}.\n\n`;
+md += `OCR word error on the clean reference pages (the ceiling): ${Object.entries(refCer).map(([k, v]) => `${k} ${(100 * v).toFixed(1)}%`).join(', ') || 'not run'}.\n\n`;
 md += `Variants:\n\n${variants.map((v) => `- **${v.name}**: ${v.desc}`).join('\n')}\n\n## Overall\n\n${table(overall)}\n`;
-const short = ['cer', 'ssim', 'faintRecall', 'falseInk', 'paperStd', 'cornerErr'] as const;
+const short = ['ocrErr', 'ssim', 'faintRecall', 'falseInk', 'paperStd', 'cornerErr'] as const;
 for (const c of conditions) md += `## Condition: ${c}\n\n${table(byCondition[c], short)}\n`;
 for (const p of pages) md += `## Page: ${p}\n\n${table(byPage[p], short)}\n`;
 await writeFile(`${OUT}/summary.md`, md);
@@ -212,7 +213,7 @@ for (const cap of captures) {
   for (const v of variants) {
     const r = rows.find((x) => x.capture === cap && x.variant === v.name);
     if (!r) { html += '<td></td>'; continue; }
-    html += `<td><div>${v.name}</div><img src="img/${fileKey(cap)}__${v.name}.jpg" width="240"><div class="m">CER ${fmt('cer', r.cer ?? NaN)} · SSIM ${fmt('ssim', r.ssim!)} · paper std ${fmt('paperStd', r.paperStd!)}</div></td>`;
+    html += `<td><div>${v.name}</div><img src="img/${fileKey(cap)}__${v.name}.jpg" width="240"><div class="m">OCR ${fmt('ocrErr', r.ocrErr ?? NaN)} · SSIM ${fmt('ssim', r.ssim!)} · paper std ${fmt('paperStd', r.paperStd!)}</div></td>`;
   }
   html += `</tr><tr><td></td>${variants.map((v) => `<td><img src="img/${fileKey(cap)}__${v.name}__crop.png" width="240"></td>`).join('')}</tr></table>`;
 }

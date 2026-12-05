@@ -32,6 +32,12 @@ function angleOk(q: Quad): boolean {
   return true;
 }
 
+/** True when the quad is just the frame itself (3+ corners on the image border). */
+function hugsBorder(q: Quad, W: number, H: number): boolean {
+  const m = 0.012 * Math.max(W, H);
+  return q.filter((p) => p.x < m || p.y < m || p.x > W - 1 - m || p.y > H - 1 - m).length >= 3;
+}
+
 function quadsFromBinary(cv: CV, bin: CV, minArea: number, out: { quad: Quad; score: number }[]) {
   const contours = new cv.MatVector();
   const hier = new cv.Mat();
@@ -48,7 +54,7 @@ function quadsFromBinary(cv: CV, bin: CV, minArea: number, out: { quad: Quad; sc
           const pts: Point[] = [];
           for (let k = 0; k < 4; k++) pts.push({ x: approx.data32S[k * 2], y: approx.data32S[k * 2 + 1] });
           const q = orderQuad(pts);
-          if (angleOk(q)) {
+          if (angleOk(q) && !hugsBorder(q, bin.cols, bin.rows)) {
             const qa = quadArea(q);
             // Prefer large quads whose area matches the contour (true page outline).
             const fill = Math.min(area, qa) / Math.max(area, qa);
@@ -127,7 +133,7 @@ export function refineQuad(cv: CV, img: RGBAImage, q: Quad): Quad {
   {
     const blurred = new cv.Mat();
     cv.GaussianBlur(gray, blurred, new cv.Size(3, 3), 0);
-    for (let i = 0; i < W * H; i++) g[i] = blurred.data[i];
+    g.set(blurred.data.subarray(0, W * H));
     blurred.delete();
   }
   gray.delete();

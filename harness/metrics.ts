@@ -86,16 +86,18 @@ export function compare(cv: CV, ref: RGBAImage, out: RGBAImage): PageMetrics {
   const gr = gray(ref), go = gray(out);
   // Paper mask: reference pixels well away (4 px) from any ink.
   const ink = new cv.Mat(H, W, cv.CV_8UC1);
-  for (let i = 0; i < W * H; i++) ink.data[i] = gr[i] < 250 ? 255 : 0;
+  const inkW = ink.data;
+  for (let i = 0; i < W * H; i++) inkW[i] = gr[i] < 250 ? 255 : 0;
   const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(9, 9));
   cv.dilate(ink, ink, k);
   k.delete();
+  const inkD = ink.data;
   let inkN = 0, inkHit = 0, faintN = 0, faintHit = 0, paperN = 0, falseN = 0, ps = 0, ps2 = 0;
   for (let i = 0; i < W * H; i++) {
     const r = gr[i], o = go[i];
     if (r < 128) { inkN++; if (o < 170) inkHit++; }
     else if (r < 230) { faintN++; if (o < 238) faintHit++; }
-    if (ink.data[i] === 0) {
+    if (inkD[i] === 0) {
       paperN++; ps += o; ps2 += o * o;
       if (o < 200) falseN++;
     }
@@ -174,7 +176,7 @@ export function register(cv: CV, ref: RGBAImage, out: RGBAImage): RGBAImage {
     return out;
   }
   // Scale the small-image homography to full resolution: H_full = S^-1 H S.
-  const w = warp.data32F;
+  const w = Float32Array.from(warp.data32F); // copy: later allocations may detach heap views
   const H = [w[0], w[1], w[2] / s, w[3], w[4], w[5] / s, w[6] * s, w[7] * s, w[8]];
   // Keep the registration only if it actually improves correlation with the reference.
   const ncc = (x: CV, y: CV) => {
@@ -196,4 +198,23 @@ export function register(cv: CV, ref: RGBAImage, out: RGBAImage): RGBAImage {
   const res: RGBAImage = { width: ref.width, height: ref.height, data: new Uint8ClampedArray(dst.data) };
   [a, b, warp, Hm, src, dst].forEach((m) => m.delete());
   return res;
+}
+
+/**
+ * OCR word error, independent of reading order (multi-column pages and
+ * tables are read in different orders by OCR): 1 - F1 of the word multisets.
+ */
+export function wordError(ref: string, hyp: string): number {
+  const toks = (s: string) => normText(s).split(' ').map((w) => w.replace(/^[^\p{L}\p{N}]+|[^\p{L}\p{N}]+$/gu, '')).filter(Boolean);
+  const a = toks(ref), b = toks(hyp);
+  if (!a.length) return b.length ? 1 : 0;
+  const count = new Map<string, number>();
+  for (const w of a) count.set(w, (count.get(w) ?? 0) + 1);
+  let hit = 0;
+  for (const w of b) {
+    const c = count.get(w) ?? 0;
+    if (c > 0) { hit++; count.set(w, c - 1); }
+  }
+  const p = b.length ? hit / b.length : 0, r = hit / a.length;
+  return p + r ? 1 - (2 * p * r) / (p + r) : 1;
 }
