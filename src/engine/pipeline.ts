@@ -5,11 +5,13 @@ import { flatten, type FloatRGB } from './illumination';
 import { DEFAULT_TONE, denoiseChroma, denoiseLuma, estimateNoise, hasColor, sharpen, toneBW, toneColor, toneGray, type ToneOptions } from './tone';
 import type { ProcessResult, Quad, Recipe, RGBAImage } from './types';
 
-export const ENGINE_VERSION = '0.2.0';
+export const ENGINE_VERSION = '0.3.0';
 
 export interface EngineOptions {
   flatten: boolean;
   fineFlatten: boolean;
+  /** Pixel-scale correction near hard shadow edges. */
+  shadowResidual: boolean;
   tone: ToneOptions;
   chromaDenoiseSigma: number;
   /** Adapt denoising, sharpening and white point to the measured noise. */
@@ -19,6 +21,7 @@ export interface EngineOptions {
 export const DEFAULT_OPTIONS: EngineOptions = {
   flatten: true,
   fineFlatten: true,
+  shadowResidual: true,
   tone: DEFAULT_TONE,
   chromaDenoiseSigma: 1.5,
   adaptiveNoise: true,
@@ -81,7 +84,7 @@ export function processPage(cv: CV, img: RGBAImage, recipe: Recipe, opts: Engine
   const { width, height, page } = choosePageSize(aspect, quad);
   let f = rectify(cv, img, quad, width, height);
   lap('rectify');
-  if (opts.flatten) f = flatten(cv, f, opts.fineFlatten);
+  if (opts.flatten) f = flatten(cv, f, opts.fineFlatten, opts.shadowResidual);
   lap('flatten');
   const mode = recipe.mode === 'auto' ? (hasColor(f) ? 'color' : 'gray') : recipe.mode;
   let tone = opts.tone;

@@ -3,7 +3,17 @@
 // JPEG-compressed. True corners are known exactly.
 import type { CV } from '../src/engine/cv';
 import type { Point, Quad, RGBAImage } from '../src/engine/types';
+import { createCanvas } from '@napi-rs/canvas';
 import { rng } from './pages';
+
+/** Draws desk clutter or an occluder into an RGBA layer the size of the frame. */
+function layer(W: number, H: number, draw: (g: ReturnType<ReturnType<typeof createCanvas>['getContext']>) => void): Uint8ClampedArray {
+  const c = createCanvas(W, H);
+  const g = c.getContext('2d');
+  draw(g);
+  const d = g.getImageData(0, 0, W, H).data;
+  return new Uint8ClampedArray(d.buffer, d.byteOffset, d.length);
+}
 
 export interface Condition {
   name: string;
@@ -16,6 +26,10 @@ export interface Condition {
   falloff: number;
   vignette: number;
   shadow: null | { factor: number; soft: number };
+  /** Other objects on the desk, including a second sheet of paper partly under the page. */
+  clutter?: boolean;
+  /** A thumb holding the page, covering part of one edge. */
+  occluder?: boolean;
   cast: [number, number, number];
   blur: number;
   noise: number;
@@ -27,6 +41,8 @@ export const CONDITIONS: Condition[] = [
   { name: 'uneven', pitch: 12, yaw: -6, roll: 4, fill: 0.85, desk: [70, 55, 45], deskTexture: 15, exposure: 1.0, falloff: 0.45, vignette: 0.3, shadow: null, cast: [1.08, 1.0, 0.8], blur: 0.8, noise: 3 },
   { name: 'shadow', pitch: 10, yaw: 4, roll: -3, fill: 0.85, desk: [95, 70, 50], deskTexture: 18, exposure: 0.95, falloff: 0.85, vignette: 0.15, shadow: { factor: 0.5, soft: 14 }, cast: [1, 1, 0.95], blur: 0.8, noise: 2.5 },
   { name: 'lowcontrast', pitch: 10, yaw: -4, roll: 3, fill: 0.8, desk: [222, 220, 214], deskTexture: 6, exposure: 0.95, falloff: 0.85, vignette: 0.12, shadow: null, cast: [1, 1, 0.97], blur: 0.8, noise: 2.5 },
+  { name: 'clutter', pitch: 12, yaw: 6, roll: 9, fill: 0.72, desk: [110, 85, 60], deskTexture: 18, exposure: 0.95, falloff: 0.85, vignette: 0.15, shadow: null, cast: [1, 1, 0.95], blur: 0.8, noise: 2.5, clutter: true },
+  { name: 'occluded', pitch: 15, yaw: -5, roll: -4, fill: 0.84, desk: [60, 60, 65], deskTexture: 10, exposure: 0.95, falloff: 0.85, vignette: 0.15, shadow: null, cast: [1, 1, 0.95], blur: 0.8, noise: 2.5, occluder: true },
   { name: 'dim', pitch: 14, yaw: 5, roll: -2, fill: 0.84, desk: [80, 80, 85], deskTexture: 12, exposure: 0.5, falloff: 0.8, vignette: 0.25, shadow: null, cast: [0.92, 1.0, 1.1], blur: 1.3, noise: 6 },
 ];
 
@@ -104,11 +120,37 @@ export function makeCapture(cv: CV, page: RGBAImage, wMm: number, hMm: number, c
   const n = W * H;
   const rgb = new Float32Array(n * 3);
   const paper = [250 / 255, 247 / 255, 240 / 255];
+  const cx0 = (quad[0].x + quad[2].x) / 2, cy0 = (quad[0].y + quad[2].y) / 2;
+  const clutter = c.clutter ? layer(W, H, (g) => {
+    // A second sheet sticking out from under the page, a dark phone, a pen, a mug.
+    g.save(); g.translate(cx0 + 0.18 * W, cy0 - 0.12 * H); g.rotate(0.35);
+    g.fillStyle = 'rgb(236,234,228)'; g.fillRect(-0.3 * W, -0.25 * H, 0.6 * W, 0.5 * H);
+    g.fillStyle = 'rgb(40,40,40)';
+    for (let k = 0; k < 9; k++) g.fillRect(-0.25 * W, -0.2 * H + k * 0.03 * H, 0.4 * W, 0.006 * H);
+    g.restore();
+    g.fillStyle = 'rgb(25,25,30)'; g.beginPath(); g.roundRect(0.02 * W, 0.78 * H, 0.22 * W, 0.2 * H, 0.03 * W); g.fill();
+    g.strokeStyle = 'rgb(30,60,160)'; g.lineWidth = 0.012 * W; g.beginPath(); g.moveTo(0.7 * W, 0.92 * H); g.lineTo(0.97 * W, 0.8 * H); g.stroke();
+    g.fillStyle = 'rgb(180,50,40)'; g.beginPath(); g.arc(0.9 * W, 0.08 * H, 0.08 * W, 0, Math.PI * 2); g.fill();
+  }) : null;
   for (let i = 0; i < n; i++) {
     const a = pw[i * 4 + 3] / 255;
     for (let ch = 0; ch < 3; ch++) {
-      const desk = c.desk[ch] + (tex[i] - 0.5) * 2 * c.deskTexture + (tex2[i] - 0.5) * c.deskTexture;
+      let desk = c.desk[ch] + (tex[i] - 0.5) * 2 * c.deskTexture + (tex2[i] - 0.5) * c.deskTexture;
+      if (clutter) { const ca = clutter[i * 4 + 3] / 255; desk = desk * (1 - ca) + clutter[i * 4 + ch] * ca; }
       rgb[i * 3 + ch] = desk * (1 - a) + pw[i * 4 + ch] * paper[ch] * a;
+    }
+  }
+  if (c.occluder) {
+    // Thumb over the middle of the bottom edge.
+    const bx = (quad[2].x + quad[3].x) / 2, by = (quad[2].y + quad[3].y) / 2;
+    const occ = layer(W, H, (g) => {
+      g.fillStyle = 'rgb(214,160,130)';
+      g.beginPath(); g.ellipse(bx, by + 0.03 * H, 0.05 * W, 0.07 * H, 0.2, 0, Math.PI * 2); g.fill();
+      g.fillRect(bx - 0.05 * W, by + 0.03 * H, 0.1 * W, H);
+    });
+    for (let i = 0; i < n; i++) {
+      const oa = occ[i * 4 + 3] / 255;
+      if (oa > 0) for (let ch = 0; ch < 3; ch++) rgb[i * 3 + ch] = rgb[i * 3 + ch] * (1 - oa) + occ[i * 4 + ch] * oa;
     }
   }
   warped.delete();

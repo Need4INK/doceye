@@ -23,7 +23,7 @@ const REF = 'dataset/reference';
 const SYN = 'dataset/synth';
 
 type Variant = { name: string; desc: string; run: (cv: any, img: RGBAImage, truth: Quad) => ReturnType<typeof processPage> };
-const identity: EngineOptions = { flatten: false, fineFlatten: false, adaptiveNoise: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0 };
+const identity: EngineOptions = { flatten: false, fineFlatten: false, shadowResidual: false, adaptiveNoise: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0 };
 const recipe = (quad?: Quad): Recipe => ({ engineVersion: ENGINE_VERSION, mode: 'auto', rotation: 0, quad });
 
 const VARIANTS: Variant[] = [
@@ -41,7 +41,7 @@ const VARIANTS: Variant[] = [
     },
   },
   { name: 'engine', desc: `DocEye engine ${ENGINE_VERSION}, automatic`, run: (cv, img) => processPage(cv, img, recipe(), DEFAULT_OPTIONS) },
-  { name: 'engine-coarse', desc: 'Engine without the fine flattening pass', run: (cv, img) => processPage(cv, img, recipe(), { ...DEFAULT_OPTIONS, fineFlatten: false }) },
+  { name: 'engine-noresidual', desc: 'Engine without the shadow-edge residual pass', run: (cv, img) => processPage(cv, img, recipe(), { ...DEFAULT_OPTIONS, shadowResidual: false }) },
   { name: 'engine-nonoise', desc: 'Engine without noise-adaptive denoise/sharpen', run: (cv, img) => processPage(cv, img, recipe(), { ...DEFAULT_OPTIONS, adaptiveNoise: false }) },
   { name: 'engine-bw', desc: 'Engine, B&W mode', run: (cv, img) => processPage(cv, img, { ...recipe(), mode: 'bw' }, DEFAULT_OPTIONS) },
   { name: 'engine-oracle', desc: 'Engine with true corners (processing quality only)', run: (cv, img, truth) => processPage(cv, img, recipe(truth), DEFAULT_OPTIONS) },

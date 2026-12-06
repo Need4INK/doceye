@@ -11,18 +11,24 @@
     "gen:pages": "tsx harness/gen-pages.ts",
     "gen:synth": "tsx harness/gen-synth.ts",
     "bench": "tsx harness/run.ts",
-    "bench:quick": "tsx harness/run.ts --quick"
+    "bench:quick": "tsx harness/run.ts --quick",
+    "dev": "vite",
+    "build": "vite build"
   },
   "dependencies": {
-    "@techstark/opencv-js": "^5.0.0-release.1"
+    "@techstark/opencv-js": "^5.0.0-release.1",
+    "preact": "^11.3.0"
   },
   "devDependencies": {
     "@napi-rs/canvas": "^1.2.1",
+    "@preact/preset-vite": "^2.10.6",
     "@types/node": "^26.6.11",
     "pdf-lib": "^1.17.1",
     "tesseract.js": "^7.0.0",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
+    "vite": "^8.4.1",
+    "vite-plugin-pwa": "^2.0.0",
     "vitest": "^5.1.2"
   }
 }

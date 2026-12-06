@@ -32,6 +32,105 @@ function angleOk(q: Quad): boolean {
   return true;
 }
 
+/**
+ * Share of points along the quad's weakest side that sit on an edge whose
+ * gradient is roughly perpendicular to that side.
+ */
+function edgeSupport(q: Quad, gx: Float32Array, gy: Float32Array, W: number, H: number): number {
+  let worst = 1;
+  for (let s = 0; s < 4; s++) {
+    const a = q[s], b = q[(s + 1) % 4];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
+    const N = 48;
+    let hit = 0;
+    for (let k = 1; k < N; k++) {
+      const t = k / N;
+      let best = 0;
+      for (let o = -2; o <= 2; o++) {
+        const x = Math.round(a.x + (b.x - a.x) * t + nx * o), y = Math.round(a.y + (b.y - a.y) * t + ny * o);
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const i = y * W + x;
+        best = Math.max(best, Math.abs(gx[i] * nx + gy[i] * ny));
+      }
+      if (best > 24) hit++;
+    }
+    worst = Math.min(worst, hit / (N - 1));
+  }
+  return worst;
+}
+
+interface Line { nx: number; ny: number; rho: number; len: number }
+
+function intersectLines(a: Line, b: Line): Point | null {
+  const det = a.nx * b.ny - a.ny * b.nx;
+  if (Math.abs(det) < 1e-6) return null;
+  return { x: (a.rho * b.ny - a.ny * b.rho) / det, y: (a.nx * b.rho - a.rho * b.nx) / det };
+}
+
+/**
+ * Line-based candidates for pages whose outline is broken (another sheet or
+ * an object touching the page): long straight edges are found with a Hough
+ * transform on a smoothed image (text blurs away), merged, and every
+ * plausible set of four forms a candidate quad.
+ */
+function quadsFromLines(cv: CV, blurred: CV, minArea: number, out: { quad: Quad; score: number }[]) {
+  const W = blurred.cols, H = blurred.rows;
+  // Closing (max then min filter) erases dark text and thin print, so the
+  // remaining long edges are object boundaries rather than text lines.
+  const sm = new cv.Mat();
+  const k = Math.max(5, Math.round(Math.min(W, H) / 50)) | 1;
+  const ker = cv.getStructuringElement(cv.MORPH_ELLIPSE, new cv.Size(k, k));
+  cv.morphologyEx(blurred, sm, cv.MORPH_CLOSE, ker);
+  ker.delete();
+  cv.GaussianBlur(sm, sm, new cv.Size(0, 0), 1.2);
+  const edges = new cv.Mat();
+  cv.Canny(sm, edges, 10, 30);
+  sm.delete();
+  const segs = new cv.Mat();
+  const minSide = Math.min(W, H);
+  cv.HoughLinesP(edges, segs, 1, Math.PI / 180, 20, minSide * 0.1, 15);
+  edges.delete();
+  const raw: Line[] = [];
+  const sd = new Int32Array(segs.data32S);
+  for (let i = 0; i + 3 < sd.length; i += 4) {
+    const [x1, y1, x2, y2] = [sd[i], sd[i + 1], sd[i + 2], sd[i + 3]];
+    const len = Math.hypot(x2 - x1, y2 - y1);
+    let nx = -(y2 - y1) / len, ny = (x2 - x1) / len;
+    let rho = nx * x1 + ny * y1;
+    if (rho < 0) { nx = -nx; ny = -ny; rho = -rho; }
+    raw.push({ nx, ny, rho, len });
+  }
+  segs.delete();
+  // Merge near-identical lines.
+  raw.sort((a, b) => b.len - a.len);
+  const lines: Line[] = [];
+  const diag = Math.hypot(W, H);
+  for (const l of raw) {
+    const m = lines.find((k) => Math.abs(k.nx * l.nx + k.ny * l.ny) > Math.cos((3 * Math.PI) / 180) && Math.abs(k.rho - l.rho) < 0.012 * diag);
+    if (m) m.len += l.len; else lines.push({ ...l });
+  }
+  lines.sort((a, b) => b.len - a.len);
+  const top = lines.slice(0, 12);
+  const n = top.length;
+  const parallel = (a: Line, b: Line) => Math.abs(a.nx * b.nx + a.ny * b.ny) > Math.cos((35 * Math.PI) / 180);
+  for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
+    if (!parallel(top[i], top[j])) continue;
+    for (let k = 0; k < n; k++) for (let l = k + 1; l < n; l++) {
+      if (k === i || k === j || l === i || l === j) continue;
+      if (!parallel(top[k], top[l]) || parallel(top[i], top[k])) continue;
+      if (k < i) continue; // each pair of pairs once
+      const pts = [intersectLines(top[i], top[k]), intersectLines(top[k], top[j]), intersectLines(top[j], top[l]), intersectLines(top[l], top[i])];
+      if (pts.some((p) => !p || p.x < -2 || p.y < -2 || p.x > W + 1 || p.y > H + 1)) continue;
+      const q = orderQuad(pts as Point[]);
+      if (!angleOk(q) || hugsBorder(q, W, H)) continue;
+      const qa = quadArea(q);
+      if (qa < minArea) continue;
+      out.push({ quad: q, score: qa / (minArea / 0.12) });
+    }
+  }
+}
+
 /** True when the quad is just the frame itself (3+ corners on the image border). */
 function hugsBorder(q: Quad, W: number, H: number): boolean {
   const m = 0.012 * Math.max(W, H);
@@ -78,8 +177,16 @@ function quadsFromBinary(cv: CV, bin: CV, minArea: number, out: { quad: Quad; sc
  * the largest well-formed quad wins, then each side is refined at higher
  * resolution by fitting a line to the strongest edge.
  */
-export function detectPage(cv: CV, img: RGBAImage): Detection {
-  const { gray, scale } = toGrayMat(cv, img, 640);
+export interface DetectOptions {
+  /** Long side of the working image. 640 is enough for live preview. */
+  maxSide?: number;
+  /** Sub-pixel side refinement (slower; use for the final still). */
+  refine?: boolean;
+}
+
+export function detectPage(cv: CV, img: RGBAImage, opts: DetectOptions = {}): Detection {
+  const { maxSide = 640, refine = true } = opts;
+  const { gray, scale } = toGrayMat(cv, img, maxSide);
   const W = gray.cols, H = gray.rows;
   const minArea = W * H * 0.12;
   const blurred = new cv.Mat();
@@ -87,7 +194,7 @@ export function detectPage(cv: CV, img: RGBAImage): Detection {
   const candidates: { quad: Quad; score: number }[] = [];
   const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
 
-  for (const [lo, hi] of [[20, 60], [40, 120], [75, 200]]) {
+  for (const [lo, hi] of [[8, 24], [20, 60], [40, 120], [75, 200]]) {
     const edges = new cv.Mat();
     cv.Canny(blurred, edges, lo, hi);
     cv.dilate(edges, edges, kernel);
@@ -104,8 +211,22 @@ export function detectPage(cv: CV, img: RGBAImage): Detection {
     bin.delete();
   }
   kernel.delete();
-  blurred.delete();
+  quadsFromLines(cv, blurred, minArea, candidates);
+  const blurredKeep = blurred;
   gray.delete();
+
+  // Re-score by edge support: every side of a real page outline lies on an
+  // edge along its whole length; quads that merge the page with neighbouring
+  // objects have a side (or part of one) running over flat areas.
+  if (candidates.length) {
+    const gx = new cv.Mat(), gy = new cv.Mat();
+    cv.Sobel(blurredKeep, gx, cv.CV_32F, 1, 0, 3);
+    cv.Sobel(blurredKeep, gy, cv.CV_32F, 0, 1, 3);
+    const ax = new Float32Array(gx.data32F), ay = new Float32Array(gy.data32F);
+    gx.delete(); gy.delete();
+    for (const c of candidates) c.score *= edgeSupport(c.quad, ax, ay, W, H) ** 2;
+  }
+  blurredKeep.delete();
 
   if (candidates.length === 0) {
     const q: Quad = [
@@ -117,7 +238,7 @@ export function detectPage(cv: CV, img: RGBAImage): Detection {
   candidates.sort((a, b) => b.score - a.score);
   const best = candidates[0];
   const coarse = best.quad.map((p) => ({ x: p.x / scale, y: p.y / scale })) as Quad;
-  const refined = refineQuad(cv, img, coarse);
+  const refined = refine ? refineQuad(cv, img, coarse) : coarse;
   return { quad: refined, score: Math.min(1, best.score), detected: true };
 }
 

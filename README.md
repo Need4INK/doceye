@@ -4,8 +4,12 @@ A free, private document scanner that runs in the browser. Point. Scan. Get an e
 
 No account, no cloud, no ads. Every image is processed on your device.
 
-> Status: **stage 1 of 6**. The image-processing engine and its quality benchmark
-> exist; the scanning app (camera, review, PDF export) comes next.
+> Status: **stage 2 of 6**. The processing engine, its quality benchmark, and a
+> camera app with live page detection and auto-capture exist. Multi-page
+> scanning and PDF export come next.
+>
+> Try it: https://need4ink.github.io/doceye/ (camera access needs HTTPS, which
+> GitHub Pages provides).
 > Design and roadmap: see the project design doc.
 
 ## Why a benchmark first
@@ -45,6 +49,24 @@ reference pages with known content before it ships:
 Every page is `original + recipe -> output`, so improved engines can re-render
 old scans.
 
+## App (`app/`)
+
+A Preact PWA. The engine runs in a Web Worker (OpenCV.js, about 4 MB gzipped,
+cached for offline use).
+
+- **Live detection** on 640 px preview frames (about 50 ms per frame on a
+  laptop), with a tracker that waits for a steady, sharp, fully visible page
+  and then captures automatically.
+- **Capture**: Chrome on Android uses `ImageCapture.takePhoto()` for a
+  full-sensor still. Safari on iOS has no such API, so the app grabs a burst of
+  full-resolution video frames and keeps the sharpest. "Max quality" opens the
+  phone's own camera app instead.
+
+```sh
+npm run dev       # http://localhost:5173/doceye/
+npx vite build    # static site in dist/
+```
+
 ## Commands
 
 ```sh
@@ -54,6 +76,7 @@ npm run gen:pages        # reference pages + printable PDF
 npm run gen:synth        # 42 synthetic captures (about 3 min)
 npm run bench            # all variants, all captures, with OCR (about 30 min)
 npm run bench:quick      # small subset used in CI
+npx tsx harness/detect-bench.ts   # page detection only, live and final
 ```
 
 OCR scoring needs the Tesseract English model:

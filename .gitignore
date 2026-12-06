@@ -4,3 +4,4 @@ bench-out/
 dataset/synth/
 *.log
 dataset/reference/
+dist/

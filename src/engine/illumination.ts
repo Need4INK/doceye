@@ -188,8 +188,9 @@ function upsample(cv: CV, ch: Float32Array, grid: Grid, W: number, H: number): F
 }
 
 /** Divides the image by its estimated paper field: flat illumination, paper -> white, colour cast removed. */
-export function flattenOnce(cv: CV, img: FloatRGB, o: FlattenOptions, strength = 1): FloatRGB {
+export function flattenOnce(cv: CV, img: FloatRGB, o: FlattenOptions, strength = 1, gridOut?: { grid?: Grid }): FloatRGB {
   const grid = paperGrid(img, o);
+  if (gridOut) gridOut.grid = grid;
   fillGrid(grid);
   median3(grid);
   const { width: W, height: H } = img;
@@ -208,7 +209,84 @@ export function flattenOnce(cv: CV, img: FloatRGB, o: FlattenOptions, strength =
   return out;
 }
 
-export function flatten(cv: CV, img: FloatRGB, fine: boolean): FloatRGB {
-  const coarse = flattenOnce(cv, img, COARSE);
-  return fine ? flattenOnce(cv, coarse, FINE) : coarse;
+/**
+ * Marks where the illumination field changes abruptly between neighbouring
+ * blocks (cast-shadow edges). Returns a full-resolution weight in 0..1.
+ */
+function stepMask(cv: CV, grid: Grid, W: number, H: number, ratio = 1.12): Float32Array | null {
+  const { gw, gh } = grid;
+  const L = new Float32Array(gw * gh);
+  for (let k = 0; k < gw * gh; k++) L[k] = 0.299 * grid.r[k] + 0.587 * grid.g[k] + 0.114 * grid.b[k];
+  const m = new Float32Array(gw * gh);
+  let any = false;
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    const k = y * gw + x;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx < 0 || yy < 0 || xx >= gw || yy >= gh) continue;
+      const a = L[k], b = L[yy * gw + xx];
+      if (Math.max(a, b) / Math.max(1, Math.min(a, b)) > ratio) { m[k] = 1; any = true; }
+    }
+  }
+  if (!any) return null;
+  // Grow by one block so the whole transition band is covered.
+  const g2 = m.slice();
+  for (let y = 0; y < gh; y++) for (let x = 0; x < gw; x++) {
+    if (!m[y * gw + x]) continue;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const xx = x + dx, yy = y + dy;
+      if (xx >= 0 && yy >= 0 && xx < gw && yy < gh) g2[yy * gw + xx] = 1;
+    }
+  }
+  return upsample(cv, g2, grid, W, H);
+}
+
+/**
+ * Removes what is left of a hard shadow edge after block-based flattening.
+ * Near illumination steps only, the local paper level is re-estimated at
+ * pixel scale with a closing (max then min filter, which erases text strokes)
+ * and divided out. Elsewhere the image is untouched, so grey fills and
+ * photos are not whitened.
+ */
+function flattenResidual(cv: CV, img: FloatRGB, mask: Float32Array): FloatRGB {
+  const { width: W, height: H } = img;
+  const n = W * H;
+  const r = Math.max(3, Math.round(Math.max(W, H) * 0.004));
+  const k = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(2 * r + 1, 2 * r + 1));
+  // Closing per channel: the local paper colour with ink removed.
+  const close = (ch: Float32Array) => {
+    const m = cv.matFromArray(H, W, cv.CV_32FC1, ch);
+    cv.morphologyEx(m, m, cv.MORPH_CLOSE, k);
+    cv.blur(m, m, new cv.Size(2 * r + 1, 2 * r + 1));
+    const o = new Float32Array(m.data32F);
+    m.delete();
+    return o;
+  };
+  const Cr = close(img.r), Cg = close(img.g), Cb = close(img.b);
+  k.delete();
+  const out: FloatRGB = { width: W, height: H, r: new Float32Array(n), g: new Float32Array(n), b: new Float32Array(n) };
+  for (let i = 0; i < n; i++) {
+    let gain = 1;
+    const w = mask[i];
+    if (w > 0.01) {
+      const hi = Math.max(Cr[i], Cg[i], Cb[i]), lo = Math.min(Cr[i], Cg[i], Cb[i]);
+      const p = (0.299 * Cr[i] + 0.587 * Cg[i] + 0.114 * Cb[i]) / 255;
+      // Only neutral (paper-like) local levels darker than white get lifted;
+      // highlights, stamps and colour fills keep their colour.
+      if (p > 0.5 && p < 0.985 && (hi - lo) / Math.max(1, hi) < 0.08) gain = 1 + (1 / p - 1) * Math.min(1, w);
+    }
+    out.r[i] = img.r[i] * gain; out.g[i] = img.g[i] * gain; out.b[i] = img.b[i] * gain;
+  }
+  return out;
+}
+
+export function flatten(cv: CV, img: FloatRGB, fine: boolean, residual = true): FloatRGB {
+  const holder: { grid?: Grid } = {};
+  let out = flattenOnce(cv, img, COARSE, 1, holder);
+  if (fine) out = flattenOnce(cv, out, FINE);
+  if (residual && holder.grid) {
+    const mask = stepMask(cv, holder.grid, img.width, img.height);
+    if (mask) out = flattenResidual(cv, out, mask);
+  }
+  return out;
 }
