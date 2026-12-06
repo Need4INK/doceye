@@ -70,6 +70,13 @@ await mkdir(`${OUT}/img`, { recursive: true });
 
 // OpenCV.js has a ~1 GB heap that fragments over long runs, so the full
 // benchmark runs one child process per reference page and merges the rows.
+const FROM = arg('--from');
+if (FROM) {
+  // Re-aggregate an earlier run without reprocessing.
+  const prev = JSON.parse(await readFile(FROM, 'utf8'));
+  await finish(prev.rows, prev.refCer);
+  process.exit(0);
+}
 const CHILD = args.includes('--child');
 const ROWS_OUT = arg('--rows-out');
 if (!CHILD && !only) {
@@ -163,6 +170,10 @@ function crop(img: RGBAImage, fx: number, fy: number, w: number, h: number): RGB
 
 // ---- Aggregation ----
 async function finish(rows: Row[], refCer: Record<string, number>) {
+// OCR cannot read some pages even when clean (gridded tables): their OCR
+// score is noise, so it is left out of every average.
+const ocrBlind = new Set(Object.entries(refCer).filter(([, v]) => v > 0.5).map(([k]) => k));
+rows = rows.map((r) => (ocrBlind.has(r.page) ? { ...r, ocrErr: undefined } : r));
 const captures = [...new Set(rows.map((r) => r.capture))];
 const KEYS = ['ocrErr', 'ssim', 'inkRecall', 'faintRecall', 'falseInk', 'paperStd', 'paperMean', 'deltaE', 'cornerErr', 'aspectErr', 'ms', 'jpegKB'] as const;
 const mean = (xs: number[]) => (xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : NaN);
@@ -200,6 +211,7 @@ function table(a: Record<string, Record<string, number>>, keys: readonly string[
   return s;
 }
 let md = `# DocEye benchmark\n\nEngine ${ENGINE_VERSION}, ${rows.length / variants.length} captures${QUICK ? ' (quick subset)' : ''}, ${new Date().toISOString().slice(0, 10)}.\n\n`;
+md += `OCR averages exclude pages OCR cannot read even when clean (${[...ocrBlind].join(', ') || 'none'}). `;
 md += `OCR word error on the clean reference pages (the ceiling): ${Object.entries(refCer).map(([k, v]) => `${k} ${(100 * v).toFixed(1)}%`).join(', ') || 'not run'}.\n\n`;
 md += `Variants:\n\n${variants.map((v) => `- **${v.name}**: ${v.desc}`).join('\n')}\n\n## Overall\n\n${table(overall)}\n`;
 const short = ['ocrErr', 'ssim', 'faintRecall', 'falseInk', 'paperStd', 'cornerErr'] as const;
