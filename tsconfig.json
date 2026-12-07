@@ -16,7 +16,8 @@
     ],
     "types": [
       "node",
-      "vite/client"
+      "vite/client",
+      "vite-plugin-pwa/client"
     ],
     "jsx": "react-jsx",
     "jsxImportSource": "preact"

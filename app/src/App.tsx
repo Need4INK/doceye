@@ -4,6 +4,7 @@ import type { OutputMode, Quad } from '../../src/engine/types';
 import { Camera, pickImage, type CameraInfo } from './camera';
 import { EngineClient, type ProcessResult } from './engineClient';
 
+declare const __BUILD__: string;
 const engine = new EngineClient();
 
 const HINTS: Record<Hint, string> = {
@@ -146,7 +147,7 @@ export function App() {
         </select>
         <button class="link" onClick={() => importImage(true)}>Max quality</button>
       </div>
-      <div class="debug">{camInfo ? `${camInfo.width}×${camInfo.height} · ${camInfo.stillCapture ? 'full-res stills' : 'video frames'} · ${overlay.ms.toFixed(0)} ms · engine ${engineVersion ?? '…'}` : ''}</div>
+      <div class="debug">{camInfo ? `${camInfo.width}×${camInfo.height} · ${camInfo.stillCapture ? 'full-res stills' : 'video frames'} · ${overlay.ms.toFixed(0)} ms · engine ${engineVersion ?? '…'}` : ''}<br />build {__BUILD__}</div>
     </div>
   );
 }
