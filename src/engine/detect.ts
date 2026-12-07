@@ -60,6 +60,76 @@ function edgeSupport(q: Quad, gx: Float32Array, gy: Float32Array, W: number, H: 
   return worst;
 }
 
+/**
+ * True when the quad's sides are mostly thin dark rules (printed frame)
+ * rather than steps between two surfaces (a page edge).
+ */
+function isPrintedFrame(q: Quad, lum: Uint8Array, W: number, H: number): boolean {
+  const at = (x: number, y: number) => lum[Math.max(0, Math.min(H - 1, Math.round(y))) * W + Math.max(0, Math.min(W - 1, Math.round(x)))];
+  let ridge = 0, total = 0;
+  for (let s = 0; s < 4; s++) {
+    const a = q[s], b = q[(s + 1) % 4];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
+    for (let k = 2; k < 30; k++) {
+      const t = k / 32;
+      const x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+      let c = 255;
+      for (let o = -3; o <= 3; o += 0.5) c = Math.min(c, at(x + nx * o, y + ny * o));
+      const l = at(x - nx * 7, y - ny * 7), r = at(x + nx * 7, y + ny * 7);
+      total++;
+      if (Math.min(l, r) - c > 8 && Math.abs(l - r) < 0.5 * (Math.min(l, r) - c)) ridge++;
+    }
+  }
+  return ridge / total > 0.2;
+}
+
+/**
+ * True when some side has the same surface on both sides (same chroma and
+ * brightness): a shading step or fold inside the page, not the page edge.
+ * `s` maps working coordinates to the full image.
+ */
+function hasInnerSide(q: Quad, img: RGBAImage, s: number): boolean {
+  const { width: W, height: H, data } = img;
+  const med = (v: number[]) => { v.sort((a, b) => a - b); return v[v.length >> 1] ?? 0; };
+  for (let k = 0; k < 4; k++) {
+    const a = q[k], b = q[(k + 1) % 4];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    const nx = -(b.y - a.y) / len, ny = (b.x - a.x) / len;
+    const side: number[][][] = [[[], [], []], [[], [], []]];
+    for (let i = 0; i < 24; i++) {
+      const t = 0.1 + (0.8 * i) / 23;
+      const px = a.x + (b.x - a.x) * t, py = a.y + (b.y - a.y) * t;
+      for (let o = 4; o < 10; o++) for (const [j, sg] of [[0, 1], [1, -1]] as const) {
+        const x = Math.round((px + sg * nx * o) / s), y = Math.round((py + sg * ny * o) / s);
+        if (x < 0 || y < 0 || x >= W || y >= H) continue;
+        const d = (y * W + x) * 4;
+        for (let c = 0; c < 3; c++) side[j][c].push(data[d + c]);
+      }
+    }
+    if (!side[1][0].length) continue;
+    const ins = side[0].map(med), out = side[1].map(med);
+    const si = ins[0] + ins[1] + ins[2], so = out[0] + out[1] + out[2];
+    if (si <= 0 || so <= 0) continue;
+    let chroma = 0;
+    for (let c = 0; c < 3; c++) chroma += Math.abs(ins[c] / si - out[c] / so);
+    const ratio = so / si;
+    if (chroma * 100 < 3 && ratio > 0.85 && ratio < 1.18) return true;
+  }
+  return false;
+}
+
+/** Point-in-convex-quad test with a tolerance (pixels) outside the edges. */
+function inside(q: Quad, p: Point, tol: number): boolean {
+  for (let i = 0; i < 4; i++) {
+    const a = q[i], b = q[(i + 1) % 4];
+    const cross = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
+    // Clockwise order in image coordinates: inside points have cross >= 0.
+    if (cross / Math.hypot(b.x - a.x, b.y - a.y) < -tol) return false;
+  }
+  return true;
+}
+
 interface Line { nx: number; ny: number; rho: number; len: number }
 
 function intersectLines(a: Line, b: Line): Point | null {
@@ -111,7 +181,7 @@ function quadsFromLines(cv: CV, blurred: CV, minArea: number, out: { quad: Quad;
     if (m) m.len += l.len; else lines.push({ ...l });
   }
   lines.sort((a, b) => b.len - a.len);
-  const top = lines.slice(0, 12);
+  const top = lines.slice(0, 20);
   const n = top.length;
   const parallel = (a: Line, b: Line) => Math.abs(a.nx * b.nx + a.ny * b.ny) > Math.cos((35 * Math.PI) / 180);
   for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
@@ -191,7 +261,7 @@ export function detectPage(cv: CV, img: RGBAImage, opts: DetectOptions = {}): De
   const minArea = W * H * 0.12;
   const blurred = new cv.Mat();
   cv.GaussianBlur(gray, blurred, new cv.Size(5, 5), 0);
-  const candidates: { quad: Quad; score: number }[] = [];
+  const candidates: { quad: Quad; score: number; support?: number }[] = [];
   const kernel = cv.getStructuringElement(cv.MORPH_RECT, new cv.Size(3, 3));
 
   for (const [lo, hi] of [[8, 24], [20, 60], [40, 120], [75, 200]]) {
@@ -213,6 +283,7 @@ export function detectPage(cv: CV, img: RGBAImage, opts: DetectOptions = {}): De
   kernel.delete();
   quadsFromLines(cv, blurred, minArea, candidates);
   const blurredKeep = blurred;
+  const lum = new Uint8Array(blurred.data.subarray(0, W * H));
   gray.delete();
 
   // Re-score by edge support: every side of a real page outline lies on an
@@ -224,7 +295,10 @@ export function detectPage(cv: CV, img: RGBAImage, opts: DetectOptions = {}): De
     cv.Sobel(blurredKeep, gy, cv.CV_32F, 0, 1, 3);
     const ax = new Float32Array(gx.data32F), ay = new Float32Array(gy.data32F);
     gx.delete(); gy.delete();
-    for (const c of candidates) c.score *= edgeSupport(c.quad, ax, ay, W, H) ** 2;
+    for (const c of candidates) {
+      c.support = edgeSupport(c.quad, ax, ay, W, H);
+      c.score *= c.support ** 2;
+    }
   }
   blurredKeep.delete();
 
@@ -236,7 +310,12 @@ export function detectPage(cv: CV, img: RGBAImage, opts: DetectOptions = {}): De
     return { quad: q, score: 0, detected: false };
   }
   candidates.sort((a, b) => b.score - a.score);
-  const best = candidates[0];
+  let best = candidates[0];
+  // A winner outlined by thin printed rules (a ruled table, a framed photo)
+  // or with a side running over paper (a fold or shading step) is not the
+  // page outline: a well-supported quad around it is the page.
+  const enclosing = !(isPrintedFrame(best.quad, lum, W, H) || hasInnerSide(best.quad, img, scale)) ? [] : candidates.filter((c) => c !== best && (c.support ?? 0) >= 0.4 && c.score >= 0.5 * best.score && !c.quad.some((p) => p.x < 0.01 * W || p.y < 0.01 * H || p.x > 0.99 * W || p.y > 0.99 * H) && quadArea(c.quad) > 1.08 * quadArea(best.quad) && best.quad.every((p) => inside(c.quad, p, 0.01 * Math.hypot(W, H))));
+  if (enclosing.length) best = enclosing.sort((a, b) => b.score - a.score)[0];
   const coarse = best.quad.map((p) => ({ x: p.x / scale, y: p.y / scale })) as Quad;
   const refined = refine ? refineQuad(cv, img, coarse) : coarse;
   return { quad: refined, score: Math.min(1, best.score), detected: true };

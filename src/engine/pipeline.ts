@@ -1,3 +1,4 @@
+import { detectOrientation } from './orientation';
 import type { CV } from './cv';
 import { detectPage } from './detect';
 import { choosePageSize, recoverAspect } from './geometry';
@@ -5,7 +6,7 @@ import { flatten, type FloatRGB } from './illumination';
 import { DEFAULT_TONE, denoiseChroma, denoiseLuma, estimateNoise, hasColor, sharpen, toneBW, toneColor, toneGray, type ToneOptions } from './tone';
 import type { ProcessResult, Quad, Recipe, RGBAImage } from './types';
 
-export const ENGINE_VERSION = '0.3.0';
+export const ENGINE_VERSION = '0.4.0';
 
 export interface EngineOptions {
   flatten: boolean;
@@ -16,6 +17,8 @@ export interface EngineOptions {
   chromaDenoiseSigma: number;
   /** Adapt denoising, sharpening and white point to the measured noise. */
   adaptiveNoise: boolean;
+  /** Turn sideways / upside-down pages upright from their text. */
+  autoOrient: boolean;
 }
 
 export const DEFAULT_OPTIONS: EngineOptions = {
@@ -25,6 +28,7 @@ export const DEFAULT_OPTIONS: EngineOptions = {
   tone: DEFAULT_TONE,
   chromaDenoiseSigma: 1.5,
   adaptiveNoise: true,
+  autoOrient: true,
 };
 
 function rectify(cv: CV, img: RGBAImage, q: Quad, width: number, height: number): FloatRGB {
@@ -105,13 +109,17 @@ export function processPage(cv: CV, img: RGBAImage, recipe: Recipe, opts: Engine
   if (mode === 'color' && opts.chromaDenoiseSigma > 0) f = denoiseChroma(cv, f, opts.chromaDenoiseSigma);
   lap('enhance');
   let out = mode === 'color' ? toneColor(f, tone) : mode === 'gray' ? toneGray(f, tone) : toneBW(f);
-  out = rotate(out, recipe.rotation);
+  let orientation = 0;
+  if (opts.autoOrient) {
+    orientation = detectOrientation(out).rotation;
+  }
+  out = rotate(out, ((orientation + recipe.rotation) % 360) as Recipe['rotation']);
   lap('tone');
   return {
     image: out,
     mode,
     quad,
     page,
-    info: { detected, detectionScore, focalEstimate: focal, aspect, noise, timingsMs: t },
+    info: { detected, detectionScore, focalEstimate: focal, aspect, noise, orientation, timingsMs: t },
   };
 }

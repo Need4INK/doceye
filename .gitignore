@@ -5,3 +5,6 @@ dataset/synth/
 *.log
 dataset/reference/
 dist/
+dataset/real/*.jpg
+dataset/real/*.jpeg
+dataset/real/*.png

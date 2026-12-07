@@ -51,6 +51,8 @@ export interface ProcessResult {
     aspect: number;
     /** Estimated noise std as a share of white (0..1). */
     noise?: number;
+    /** Clockwise rotation applied automatically to make the text upright. */
+    orientation?: number;
     timingsMs: Record<string, number>;
   };
 }

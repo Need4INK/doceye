@@ -24,6 +24,7 @@ jobs:
       - run: npm run gen:pages
       - run: npm run gen:synth -- p01-clean__ideal p01-clean__shadow p03-faded__ideal p03-faded__shadow p05-color__ideal p05-color__dim p01-clean__dim p03-faded__dim p05-color__shadow
       - run: npx tsx harness/detect-bench.ts
+      - run: npx tsx harness/orient-bench.ts
       - run: npm run bench:quick
       - uses: actions/upload-artifact@v4
         if: always()

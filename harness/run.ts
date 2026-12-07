@@ -23,7 +23,7 @@ const REF = 'dataset/reference';
 const SYN = 'dataset/synth';
 
 type Variant = { name: string; desc: string; run: (cv: any, img: RGBAImage, truth: Quad) => ReturnType<typeof processPage> };
-const identity: EngineOptions = { flatten: false, fineFlatten: false, shadowResidual: false, adaptiveNoise: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0 };
+const identity: EngineOptions = { flatten: false, fineFlatten: false, shadowResidual: false, adaptiveNoise: false, tone: { whitePoint: 1, gamma: 1, sharpenAmount: 0, sharpenSigma: 1 }, chromaDenoiseSigma: 0, autoOrient: true };
 const recipe = (quad?: Quad): Recipe => ({ engineVersion: ENGINE_VERSION, mode: 'auto', rotation: 0, quad });
 
 const VARIANTS: Variant[] = [
@@ -63,9 +63,11 @@ let captures = existsSync(SYN) ? (await readdir(SYN)).filter((f) => f.endsWith('
 if (existsSync(REAL)) {
   captures.push(...(await readdir(REAL)).filter((f) => /^p\d\d-[a-z]+__.+\.(jpe?g|png)$/i.test(f)).map((f) => `real:${f}`).sort());
 }
+if (args.includes('--real-only')) captures = captures.filter((c) => c.startsWith('real:'));
+if (args.includes('--synth-only')) captures = captures.filter((c) => !c.startsWith('real:'));
 if (QUICK) captures = captures.filter((c) => /p0[135]-.*__(ideal|shadow|dim)$/.test(c));
 const only = arg('--only');
-if (only) captures = captures.filter((c) => c.includes(only));
+if (only) captures = captures.filter((c) => (only.endsWith('__') ? c.startsWith(only) : c.includes(only)));
 await mkdir(`${OUT}/img`, { recursive: true });
 
 // OpenCV.js has a ~1 GB heap that fragments over long runs, so the full
@@ -80,12 +82,14 @@ if (FROM) {
 const CHILD = args.includes('--child');
 const ROWS_OUT = arg('--rows-out');
 if (!CHILD && !only) {
-  const pageIds = [...new Set(captures.map((c) => c.replace(/^real:/, '').split('__')[0]))];
+  // One child per synthetic page, and per real photo (full-size photos fill
+  // the OpenCV.js heap after a handful).
+  const pageIds = [...new Set(captures.map((c) => c.startsWith('real:') ? c.slice(5) : c.split('__')[0] + '__'))];
   const merged: { rows: Row[]; refCer: Record<string, number> } = { rows: [], refCer: {} };
   await mkdir(`${OUT}/shards`, { recursive: true });
   for (const pid of pageIds) {
-    const rowsOut = `${OUT}/shards/${pid}.json`;
-    const r = spawnSync(process.execPath, [...process.execArgv, process.argv[1], ...args, '--child', '--only', `${pid}__`, '--rows-out', rowsOut], { stdio: 'inherit' });
+    const rowsOut = `${OUT}/shards/${pid.replace(/[^\w.-]/g, '_')}.json`;
+    const r = spawnSync(process.execPath, [...process.execArgv, process.argv[1], ...args, '--child', '--only', pid, '--rows-out', rowsOut], { stdio: 'inherit' });
     if (r.status !== 0) throw new Error(`benchmark child for ${pid} failed`);
     const part = JSON.parse(await readFile(rowsOut, 'utf8'));
     merged.rows.push(...part.rows);
