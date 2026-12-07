@@ -6,7 +6,6 @@
 const { chromium } = require('playwright');
 (async () => {
   const browser = await chromium.launch({
-    executablePath: '/usr/bin/google-chrome',
     args: ['--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--use-file-for-fake-video-capture=/tmp/e2e/page.y4m'],
   });
   const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, permissions: ['camera'] });
@@ -14,14 +13,18 @@ const { chromium } = require('playwright');
   page.on('console', (m) => console.log('console:', m.text()));
   page.on('pageerror', (e) => console.log('pageerror:', e.message));
   await page.goto('http://localhost:4173/doceye/');
-  for (let i = 0; i < 40; i++) {
-    await page.waitForTimeout(1000);
-    const hint = await page.locator('.hint').textContent().catch(() => null);
-    const dbg = await page.locator('.debug').textContent().catch(() => null);
-    const res = await page.locator('.result .meta').textContent().catch(() => null);
-    console.log(i, '|', hint, '|', dbg, '|', res);
-    if (i === 6) await page.screenshot({ path: '/tmp/e2e/camera.png' });
-    if (res) { await page.waitForTimeout(500); await page.screenshot({ path: '/tmp/e2e/result.png' }); break; }
-  }
+  await page.waitForFunction(() => !document.querySelector('.shutter')?.disabled, null, { timeout: 30000 });
+  await page.waitForTimeout(1500);
+  await page.screenshot({ path: '/tmp/e2e/camera.png' });
+  await page.click('.shutter');
+  await page.waitForSelector('.handles', { timeout: 30000 });
+  await page.waitForTimeout(500);
+  console.log('adjust:', await page.locator('.result .meta').textContent());
+  await page.screenshot({ path: '/tmp/e2e/adjust.png' });
+  await page.click('.primary');
+  await page.waitForSelector('.result canvas:not(.adjust canvas)', { timeout: 60000 });
+  await page.waitForFunction(() => document.querySelector('.result .meta')?.textContent?.includes('DPI'), null, { timeout: 60000 });
+  console.log('result:', await page.locator('.result .meta').textContent());
+  await page.screenshot({ path: '/tmp/e2e/result.png' });
   await browser.close();
 })();

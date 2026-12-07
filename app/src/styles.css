@@ -27,3 +27,6 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .center { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; }
 .spinner { width: 40px; height: 40px; border: 4px solid rgba(255,255,255,0.2); border-top-color: #fff; border-radius: 50%; animation: spin 0.8s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
+.adjust { position: relative; display: inline-block; max-width: 100%; max-height: 100%; line-height: 0; }
+.adjust canvas { max-width: 100%; max-height: calc(100vh - 200px); box-shadow: none; background: #000; }
+.handles { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; }

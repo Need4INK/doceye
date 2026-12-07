@@ -32,6 +32,11 @@ export class EngineClient {
     return this.call({ type: 'detect', frame }, [frame.data.buffer]);
   }
 
+  /** Page outline on a full-resolution still (the bitmap is consumed). */
+  async detectStill(image: ImageBitmap): Promise<Quad | null> {
+    return (await this.call({ type: 'detectStill', image }, [image])).quad;
+  }
+
   process(image: ImageBitmap, mode: OutputMode = 'auto', quad?: Quad): Promise<ProcessResult> {
     return this.call({ type: 'process', image, mode, quad }, [image]);
   }

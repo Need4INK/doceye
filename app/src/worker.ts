@@ -9,6 +9,7 @@ import type { OutputMode, Quad, RGBAImage } from '../../src/engine/types';
 export type WorkerRequest =
   | { id: number; type: 'init' }
   | { id: number; type: 'detect'; frame: ImageData }
+  | { id: number; type: 'detectStill'; image: ImageBitmap }
   | { id: number; type: 'process'; image: ImageBitmap | ImageData; mode: OutputMode; quad?: Quad };
 
 const cvReady = loadCV();
@@ -33,6 +34,10 @@ self.onmessage = async (e: MessageEvent<WorkerRequest>) => {
       const d = detectPage(cv, msg.frame, { maxSide: 640, refine: false });
       const stats = frameStats(cv, msg.frame, d.detected ? d.quad : null);
       self.postMessage({ id: msg.id, ok: true, quad: d.detected ? d.quad : null, ...stats, ms: performance.now() - t });
+    } else if (msg.type === 'detectStill') {
+      const img = toImageData(msg.image);
+      const d = detectPage(cv, img);
+      self.postMessage({ id: msg.id, ok: true, quad: d.detected ? d.quad : null });
     } else if (msg.type === 'process') {
       const img = toImageData(msg.image);
       const t = performance.now();
